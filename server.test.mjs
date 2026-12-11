@@ -1,0 +1,42 @@
+import {once} from 'node:events';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {makeServer} from './server.mjs';
+test('real HTTP: isolated trial, role switch, publication, grading, portfolio and aggregate-only admin',async t=>{
+ const s=makeServer();s.listen(0,'127.0.0.1');await once(s,'listening');t.after(()=>s.close());const base='http://127.0.0.1:'+s.address().port;
+ function client(){return {cookie:'',async go(path,data,extra={}){
+  const r=await fetch(base+path,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json',Cookie:this.cookie,...extra},body:data===undefined?undefined:JSON.stringify(data)});
+  const set=r.headers.get('set-cookie');if(set)this.cookie=set.split(';')[0];return [r.status,await r.json()];
+ }}}
+ const a=client(),b=client();
+ assert.equal((await fetch(base+'/')).status,200);
+ assert.equal((await fetch(base+'/panel')).status,200);
+ assert.equal((await a.go('/healthz'))[1].ok,true);
+ assert.equal((await a.go('/api/state'))[0],401);
+ assert.equal((await a.go('/api/start',{role:'teacher'},{'sec-fetch-site':'cross-site'}))[0],403);
+ assert.equal((await a.go('/api/start',{role:'teacher'}))[0],200);
+ const old=a.cookie;
+ const d=await a.go('/api/course',{title:'Yangi dars',subject:'Matematika',body:'Izoh',question:'1+1?',answers:['1','2','3'],correct:1,explanation:'Ikki'});
+ assert.equal(d[0],201);const id=d[1].id;
+ assert.equal((await a.go('/api/state'))[1].courses[0].published,false);
+ await a.go('/api/start',{role:'student'});assert.notEqual(a.cookie,old);
+ const stale=client();stale.cookie=old;assert.equal((await stale.go('/api/state'))[0],401);
+ assert.equal((await a.go('/api/publish',{id}))[0],403);
+ assert.equal((await a.go('/api/answer',{id,choice:1}))[0],404);
+ await a.go('/api/start',{role:'teacher'});
+ await b.go('/api/start',{role:'teacher'});assert.equal((await b.go('/api/publish',{id}))[0],404);
+ assert.equal((await a.go('/api/publish',{id}))[0],200);
+ await a.go('/api/start',{role:'student'});
+ const course=(await a.go('/api/state'))[1].courses.find(x=>x.id===id);assert(course);assert(!('correct' in course));
+ assert.deepEqual((await a.go('/api/answer',{id,choice:0}))[1],{correct:false,explanation:null});
+ assert.equal((await a.go('/api/answer',{id,choice:1}))[1].correct,true);
+ assert.equal((await a.go('/api/state'))[1].results.length,1);
+ await b.go('/api/start',{role:'student'});assert.equal((await b.go('/api/state'))[1].courses.length,2);
+ await a.go('/api/start',{role:'bachelor'});assert.equal((await a.go('/api/state'))[1].results.length,0);
+ assert.equal((await a.go('/api/work',{title:'Loyiha',note:'Qayd'}))[0],201);
+ assert.equal((await a.go('/api/state'))[1].works.length,1);
+ await a.go('/api/start',{role:'admin'});const stats=(await a.go('/api/state'))[1];
+ assert.deepEqual(stats.counts,{published:3,drafts:0,results:1});
+ assert(!('results' in stats));assert(!('works' in stats));assert(!('courses' in stats));assert.equal((await a.go('/api/course',{}))[0],403);
+ await a.go('/api/logout',{});assert.equal((await a.go('/api/state'))[0],401);
+});
